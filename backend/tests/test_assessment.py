@@ -181,6 +181,40 @@ def test_health_endpoint_remains_available() -> None:
     assert client.get("/health").json() == {"status": "ok"}
 
 
+@pytest.mark.parametrize("source", ["call", "SMS", "WhatsApp", "other"])
+def test_source_type_adds_channel_specific_guidance(source: str) -> None:
+    response = client.post("/assess", json={"message": "Hello", "source_type": source})
+    assert response.status_code == 200
+    actions = response.json()["recommended_actions"]
+    assert actions
+    keywords = {"call": "call", "SMS": "sms", "WhatsApp": "forward", "other": "independently"}
+    assert keywords[source] in actions[0].lower()
+
+
+def test_followup_combined_context_can_reveal_new_indicator() -> None:
+    initial = client.post("/assess", json={"message": "I got a call about my account."}).json()
+    combined = client.post("/assess", json={"message": "I got a call about my account. Additional detail: they asked me to share my OTP."}).json()
+    assert initial["risk_classification"] == "insufficient_information"
+    assert combined["risk_classification"] == "high"
+    assert "credential_harvesting" in {item["code"] for item in combined["matched_indicators"]}
+
+
+@pytest.mark.parametrize("language", ["en-IN", "hi-IN", "mr-IN", "ta-IN"])
+def test_source_guidance_uses_selected_language(language: str) -> None:
+    result = client.post("/assess", json={"message": "नमस्कार", "source_type": "call", "language": language})
+    assert result.status_code == 200
+    action = result.json()["recommended_actions"][0]
+    assert action
+    if language == "hi-IN":
+        assert "कॉल" in action
+    elif language == "mr-IN":
+        assert "कॉल" in action
+    elif language == "ta-IN":
+        assert "அழைப்பை" in action
+    else:
+        assert "call" in action.lower()
+
+
 @pytest.mark.parametrize(
     ("language", "message", "expected_indicator"),
     [
