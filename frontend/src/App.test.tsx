@@ -38,6 +38,18 @@ describe('VoiceRakshak assessment interface', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Service connected')
   })
 
+  it('opens DURING guidance with one tap while the backend is still unavailable', () => {
+    vi.mocked(fetch).mockImplementation(() => new Promise(() => undefined))
+    render(<App />)
+
+    fireEvent.click(screen.getByRole('button', { name: /on a suspicious call/i }))
+
+    expect(screen.getByRole('heading', { name: /stop\. you are in control/i })).toBeInTheDocument()
+    expect(screen.getByText(/you can end the call now/i)).toBeInTheDocument()
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual(['/api/health'])
+    expect(screen.queryByRole('button', { name: /speak now/i })).not.toBeInTheDocument()
+  })
+
   it('validates empty input without calling the assessment API', async () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: /analyse message/i }))
@@ -194,5 +206,49 @@ describe('VoiceRakshak assessment interface', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
     render(<App />)
     expect(await screen.findByRole('status')).toHaveTextContent('Service unavailable')
+  })
+
+  it('reassesses a typed answer and marks a newly identified warning', async () => {
+    const initial = { ...assessment, risk_classification: 'insufficient_information', matched_indicators: [], explanations: [], recommended_actions: ['Pause and verify.'], clarifying_question: 'What happened next?' }
+    const updated = { ...assessment, matched_indicators: [{ code: 'credential_harvesting', label: 'Credential request', explanation: 'A code was requested.' }] }
+    let assessmentCount = 0
+    vi.mocked(fetch).mockImplementation(async (input) => String(input) === '/api/health' ? jsonResponse({ status: 'ok' }) as Response : jsonResponse(++assessmentCount === 1 ? initial : updated) as Response)
+    render(<App />)
+    fireEvent.change(screen.getByLabelText(/message or editable transcript/i), { target: { value: 'A caller contacted me.' } })
+    fireEvent.click(screen.getByRole('button', { name: /analyse message/i }))
+    expect(await screen.findByText(/what happened next/i)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/your answer/i), { target: { value: 'They asked me to share my OTP.' } })
+    fireEvent.click(screen.getByRole('button', { name: /reassess with answer/i }))
+    expect(await screen.findByText(/newly identified/i)).toBeInTheDocument()
+    const call = vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/assess')[1]
+    expect(JSON.parse(String(call?.[1]?.body)).message).toContain('They asked me to share my OTP.')
+  })
+
+  it('provides recovery guidance for money transferred and can clear the session', async () => {
+    vi.mocked(fetch).mockImplementation(async (input) => String(input) === '/api/health' ? jsonResponse({ status: 'ok' }) as Response : jsonResponse(assessment) as Response)
+    render(<App />)
+    fireEvent.change(screen.getByLabelText(/message or editable transcript/i), { target: { value: 'Send me the OTP.' } })
+    fireEvent.click(screen.getByRole('button', { name: /analyse message/i }))
+    await screen.findByRole('heading', { name: 'High risk signals found' })
+    fireEvent.change(screen.getByLabelText(/already acted/i), { target: { value: 'money' } })
+    expect(screen.getByText(/contact your bank\/payment provider immediately/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /clear this session/i }))
+    expect(screen.queryByRole('heading', { name: 'High risk signals found' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText(/message or editable transcript/i)).toHaveValue('')
+  })
+
+  it.each([
+    ['hi-IN', 'क्या आपने कोई कदम उठाया?', 'यह सत्र साफ़ करें'],
+    ['mr-IN', 'तुम्ही काही कृती केली का?', 'हे सत्र साफ करा'],
+    ['ta-IN', 'ஏற்கனவே ஏதாவது செய்தீர்களா?', 'இந்த அமர்வை அழிக்கவும்'],
+    ['en-IN', 'Already acted?', 'Clear this session'],
+  ])('localizes follow-up and recovery controls in %s', async (locale, actedLabel, clearLabel) => {
+    vi.mocked(fetch).mockImplementation(async (input) => String(input) === '/api/health' ? jsonResponse({ status: 'ok' }) as Response : jsonResponse(assessment) as Response)
+    render(<App />)
+    fireEvent.change(screen.getByLabelText(/assessment language|जाँच की भाषा|तपासणीची भाषा|மதிப்பீட்டு மொழி/i), { target: { value: locale } })
+    fireEvent.change(screen.getByLabelText(/संदेश या संपादन योग्य प्रतिलेख|संदेश किंवा संपादनयोग्य मजकूर|செய்தி அல்லது திருத்தக்கூடிய உரை|message or editable transcript/i), { target: { value: 'A caller asked for my OTP.' } })
+    fireEvent.click(screen.getByRole('button', { name: /संदेश जाँचें|संदेश तपासा|செய்தியை மதிப்பிடு|analyse message/i }))
+    expect(await screen.findByLabelText(actedLabel)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: clearLabel })).toBeInTheDocument()
   })
 })
