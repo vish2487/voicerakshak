@@ -87,6 +87,26 @@ _URGENCY = re.compile(
     r"(?:minutes?|hours?)|last chance|final warning|before\s+(?:\d|midnight)|"
     r"expire[sd]?|deadline)\b", re.IGNORECASE
 )
+_UTILITY_REFERENCE = re.compile(r"\b(?:electricity|electric|power|water|utility)\b", re.IGNORECASE)
+_UTILITY_DISCONNECTION = re.compile(
+    r"\b(?:disconnect(?:ed|ion)?|cut\s+off|shut\s+off|suspend(?:ed|sion)?|"
+    r"stop(?:ped|ping)?\s+(?:the\s+)?(?:service|supply)|service\s+termination)\b",
+    re.IGNORECASE,
+)
+_UTILITY_DEADLINE = re.compile(
+    r"\b(?:tonight|this\s+evening)\b|\b(?:by|before|at)\s+"
+    r"(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?|midnight|"
+    r"end\s+of\s+(?:the\s+)?day)\b",
+    re.IGNORECASE,
+)
+_UTILITY_CONTACT_ACTION = re.compile(
+    r"\b(?:call|contact|phone|reach|speak\s+to|talk\s+to)\b", re.IGNORECASE
+)
+_UTILITY_CONTACT_TARGET = re.compile(
+    r"\b(?:officer|agent|executive|department|customer\s+care|helpline|"
+    r"(?:mobile|phone)\s+number)\b|(?<!\w)\+?\d[\d\s().-]{6,}\d(?!\w)",
+    re.IGNORECASE,
+)
 
 
 def _add(
@@ -201,11 +221,27 @@ def _assess_english(message: str) -> Assessment:
             if high:
                 explicit_high.add(code)
 
+    utility_deadline = bool(_URGENCY.search(text) or _UTILITY_DEADLINE.search(text))
+    utility_contact_pressure = (
+        bool(_UTILITY_REFERENCE.search(text))
+        and bool(_UTILITY_DISCONNECTION.search(text))
+        and utility_deadline
+        and _has_nearby(text, _UTILITY_CONTACT_ACTION, _UTILITY_CONTACT_TARGET, 90)
+        and _has_active_action(text, _UTILITY_CONTACT_ACTION)
+    )
+    if utility_contact_pressure:
+        _add(
+            found,
+            "utility_contact_pressure",
+            "Urgent utility disconnection and contact request",
+            "The message threatens utility disconnection by a deadline and urges you to contact an officer or number. Verify the bill through the utility provider’s independently sourced official website or customer-care number; do not use the number in the message.",
+        )
+
     # Educational/quoted safety advice is not an active request to the reader.
     educational = re.search(r"\b(?:never share|do not share|don't share|warning about|beware of|how to spot|scam awareness|educational)\b", text)
     if educational and not re.search(r"\b(?:send me|reply with|tell me|give me|provide your)\b", text):
         for code in list(found):
-            if code.startswith("smishing_") or code == "credential_harvesting":
+            if code.startswith("smishing_") or code in {"credential_harvesting", "utility_contact_pressure"}:
                 del found[code]
                 explicit_high.discard(code)
 
@@ -396,6 +432,14 @@ def _assess_english(message: str) -> Assessment:
         ]
         question = "What did the caller or sender ask you to do?"
 
+    if "utility_contact_pressure" in found and not any(
+        "independently sourced official website or customer-care number" in action
+        for action in actions
+    ):
+        actions.append(
+            "Verify the bill through the utility provider’s independently sourced official website or customer-care number; do not use the number in the message."
+        )
+
     indicators = [entry[0] for entry in found.values()]
     return Assessment(
         risk_classification=classification,
@@ -431,6 +475,10 @@ _LOCAL_PATTERNS: dict[str, dict[str, tuple[str, ...]]] = {
         "money_action": (r"transfer|send|pay|deposit|भेजें|भेजो|जमा|ट्रांसफर|भुगतान|पेमेंट|करो",),
         "money": (r"money|funds|₹|रुपये|पैसे|रकम|रुपए",),
         "urgency": (r"now|immediately|urgent|today|अभी|तुरंत|आज ही|जल्दी|समय सीमा|मिनट में|घंटे में",),
+        "utility_reference": (r"electricity|electric|power|water|utility|बिजली|विद्युत|पानी|जल",),
+        "utility_threat": (r"disconnect|cut off|shut off|suspend|बिजली.{0,20}(?:कट|बंद)|कनेक्शन.{0,20}काट|सेवा.{0,20}बंद|पानी.{0,20}बंद",),
+        "utility_contact_action": (r"call|contact|phone|reach|संपर्क करें|कॉल करें|फोन करें|बात करें|संपर्क करें",),
+        "utility_contact_target": (r"officer|agent|executive|department|customer care|helpline|number|मोबाइल|नंबर|अधिकारी|कर्मचारी|कार्यालय|(?<!\w)\+?\d[\d\s().-]{6,}\d(?!\w)",),
     },
     "mr-IN": {
         "credential": (r"otp|ओटीपी|पिन|pin|cvv|सीव्हीव्ही|पासवर्ड|password|verification code|सत्यापन कोड",),
@@ -450,6 +498,10 @@ _LOCAL_PATTERNS: dict[str, dict[str, tuple[str, ...]]] = {
         "money_action": (r"transfer|send|pay|deposit|पाठवा|पाठव|जमा|ट्रान्सफर|भरा|भरणा करा",),
         "money": (r"money|funds|₹|रुपये|पैसे|रक्कम",),
         "urgency": (r"now|immediately|urgent|today|आत्ता|तात्काळ|लगेच|आजच|मिनिटांत|तासांत|मुदत",),
+        "utility_reference": (r"electricity|electric|power|water|utility|वीज|विद्युत|पाणी|जल",),
+        "utility_threat": (r"disconnect|cut off|shut off|suspend|वीज.{0,20}(?:खंडित|बंद)|जोडणी.{0,20}तोड|सेवा.{0,20}बंद|पाणी.{0,20}बंद",),
+        "utility_contact_action": (r"call|contact|phone|reach|संपर्क करा|फोन करा|कॉल करा|बोला",),
+        "utility_contact_target": (r"officer|agent|executive|department|customer care|helpline|number|मोबाईल|क्रमांक|अधिकारी|कर्मचारी|कार्यालय|(?<!\w)\+?\d[\d\s().-]{6,}\d(?!\w)",),
     },
     "ta-IN": {
         "credential": (r"otp|ஓடிபி|பின்|pin|cvv|சிவிவி|கடவுச்சொல்|password|verification code",),
@@ -469,6 +521,10 @@ _LOCAL_PATTERNS: dict[str, dict[str, tuple[str, ...]]] = {
         "money_action": (r"transfer|send|pay|deposit|அனுப்பு|பரிமாற்றம்|செலுத்து|டெபாசிட்|பணம் அனுப்பு",),
         "money": (r"money|funds|₹|ரூபாய்|பணம்|தொகை",),
         "urgency": (r"now|immediately|urgent|today|இப்போது|உடனே|அவசரம்|இன்றே|நிமிடங்களில்|மணி நேரத்தில்|காலக்கெடு",),
+        "utility_reference": (r"electricity|electric|power|water|utility|மின்சாரம்|மின்|தண்ணீர்|குடிநீர்",),
+        "utility_threat": (r"disconnect|cut off|shut off|suspend|மின்சாரம்.{0,20}(?:துண்டிக்க|நிறுத்த)|இணைப்பு.{0,20}துண்டிக்க|சேவை.{0,20}நிறுத்த|தண்ணீர்.{0,20}நிறுத்த",),
+        "utility_contact_action": (r"call|contact|phone|reach|அழைக்கவும்|தொடர்பு கொள்ளவும்|பேசவும்|அழை",),
+        "utility_contact_target": (r"officer|agent|executive|department|customer care|helpline|number|எண்|அதிகாரி|ஊழியர்|அலுவலகம்|(?<!\w)\+?\d[\d\s().-]{6,}\d(?!\w)",),
     },
 }
 
@@ -483,6 +539,7 @@ _LOCAL_TEXT: dict[str, dict[str, object]] = {
             "qr_upi_payment_manipulation": ("QR या UPI भुगतान का दबाव", "संदेश QR या UPI को पैसे पाने या रिफंड से जोड़ता है। QR स्कैन करना या UPI PIN डालना भुगतान की अनुमति दे सकता है।"),
             "authority_impersonation_claim": ("बैंक या सरकारी अधिकारी होने का दावा", "संदेश भेजने वाला बैंक या अधिकारी होने का दावा करता है। केवल इस दावे से पहचान सत्यापित नहीं होती।"),
             "urgent_money_transfer": ("तुरंत पैसे भेजने की मांग", "पैसे भेजने या भुगतान करने की मांग के साथ जल्दबाज़ी का दबाव है। पहले स्वतंत्र रूप से पुष्टि करें।"),
+            "utility_contact_pressure": ("बिजली/पानी काटने की धमकी और संपर्क का दबाव", "संदेश समय सीमा के साथ बिजली या पानी काटने की धमकी देकर अधिकारी या दिए गए नंबर पर संपर्क करने को कहता है। बिल की पुष्टि सेवा प्रदाता की स्वतंत्र रूप से खोजी गई आधिकारिक वेबसाइट या ग्राहक सेवा नंबर से करें; संदेश के नंबर का उपयोग न करें।"),
         },
         "high_actions": ["बातचीत रोकें। OTP, PIN, पासवर्ड या बैंक जानकारी साझा न करें; ऐप इंस्टॉल, QR स्कैन या भुगतान न करें।", "व्यक्ति या संस्था से पहले से ज्ञात आधिकारिक नंबर या ऐप के ज़रिए संपर्क करें।", "यदि जानकारी साझा की या भुगतान किया है, तो अपने बैंक या भुगतान सेवा से आधिकारिक माध्यम पर तुरंत संपर्क करें।"],
         "caution_actions": ["लिंक खोलने, जानकारी साझा करने, ऐप इंस्टॉल करने या भुगतान करने से पहले रुकें।", "संदेश में दिए संपर्क विवरण के बजाय आधिकारिक नंबर या ऐप से पुष्टि करें।"],
@@ -499,6 +556,7 @@ _LOCAL_TEXT: dict[str, dict[str, object]] = {
             "qr_upi_payment_manipulation": ("QR किंवा UPI पेमेंटचा दबाव", "संदेश QR किंवा UPI ला पैसे मिळणे किंवा परतावा यांच्याशी जोडतो. QR स्कॅन करणे किंवा UPI PIN टाकणे पेमेंटला मान्यता देऊ शकते."),
             "authority_impersonation_claim": ("बँक किंवा सरकारी अधिकारी असल्याचा दावा", "संदेश पाठवणारा बँक किंवा अधिकारी असल्याचा दावा करतो. केवळ या दाव्याने ओळख सिद्ध होत नाही."),
             "urgent_money_transfer": ("तातडीने पैसे पाठवण्याची मागणी", "पैसे पाठवण्याच्या किंवा पेमेंटच्या मागणीसोबत घाईचा दबाव आहे. आधी स्वतंत्रपणे खात्री करा."),
+            "utility_contact_pressure": ("वीज/पाणी बंद करण्याची धमकी आणि संपर्काचा दबाव", "संदेश मुदतीसह वीज किंवा पाणी बंद करण्याची धमकी देऊन अधिकारी किंवा दिलेल्या क्रमांकावर संपर्क करण्यास सांगतो. बिलाची खात्री सेवा पुरवठादाराच्या स्वतंत्रपणे शोधलेल्या अधिकृत वेबसाइटवर किंवा ग्राहक सेवा क्रमांकावरून करा; संदेशातील क्रमांक वापरू नका."),
         },
         "high_actions": ["संभाषण थांबवा. OTP, PIN, पासवर्ड किंवा बँक तपशील शेअर करू नका; ॲप इन्स्टॉल, QR स्कॅन किंवा पेमेंट करू नका.", "व्यक्ती किंवा संस्थेशी आधीपासून माहीत असलेल्या अधिकृत क्रमांकावरून किंवा ॲपमधून संपर्क साधा.", "माहिती शेअर केली किंवा पेमेंट केले असल्यास, अधिकृत मार्गाने बँक किंवा पेमेंट सेवेशी त्वरित संपर्क साधा."],
         "caution_actions": ["लिंक उघडण्यापूर्वी, माहिती शेअर करण्यापूर्वी, ॲप इन्स्टॉल करण्यापूर्वी किंवा पेमेंट करण्यापूर्वी थांबा.", "संदेशातील संपर्क तपशीलाऐवजी अधिकृत क्रमांक किंवा ॲपद्वारे खात्री करा."],
@@ -515,6 +573,7 @@ _LOCAL_TEXT: dict[str, dict[str, object]] = {
             "qr_upi_payment_manipulation": ("QR அல்லது UPI பணப் பரிவர்த்தனை அழுத்தம்", "பணம் பெற அல்லது திரும்பப் பெற QR அல்லது UPI பயன்படுத்தச் செய்தி கூறுகிறது. QR ஸ்கேன் செய்வது அல்லது UPI PIN உள்ளிடுவது பணம் செலுத்த அனுமதிக்கலாம்."),
             "authority_impersonation_claim": ("வங்கி அல்லது அரசு அதிகாரி எனக் கூறுதல்", "செய்தி அனுப்புபவர் வங்கி அல்லது அதிகாரி எனக் கூறுகிறார். இந்தக் கூற்று மட்டும் அடையாளத்தை உறுதிப்படுத்தாது."),
             "urgent_money_transfer": ("அவசர பணப் பரிமாற்ற கோரிக்கை", "பணம் அனுப்ப அல்லது செலுத்தும் கோரிக்கையுடன் அவசரப்படுத்தும் அழுத்தம் உள்ளது. முதலில் தனியாகச் சரிபார்க்கவும்."),
+            "utility_contact_pressure": ("மின்சாரம்/தண்ணீர் துண்டிப்பு மிரட்டலும் தொடர்பு அழுத்தமும்", "காலக்கெடுவுடன் மின்சாரம் அல்லது தண்ணீர் துண்டிக்கப்படும் என மிரட்டி, அதிகாரி அல்லது கொடுக்கப்பட்ட எண்ணைத் தொடர்புகொள்ளச் செய்தி வலியுறுத்துகிறது. கட்டணத்தை சேவை வழங்குநரின் அதிகாரப்பூர்வ இணையதளம் அல்லது வாடிக்கையாளர் சேவை எண்ணை நீங்களே தேடிக் கண்டறிந்து சரிபார்க்கவும்; செய்தியில் உள்ள எண்ணைப் பயன்படுத்த வேண்டாம்."),
         },
         "high_actions": ["உரையாடலை நிறுத்துங்கள். OTP, PIN, கடவுச்சொல் அல்லது வங்கி விவரங்களைப் பகிர வேண்டாம்; செயலி நிறுவுதல், QR ஸ்கேன் அல்லது பணம் செலுத்த வேண்டாம்.", "நீங்கள் ஏற்கனவே அறிந்த அதிகாரப்பூர்வ எண் அல்லது செயலி மூலம் அந்த நபர் அல்லது நிறுவனத்தைத் தொடர்புகொள்ளுங்கள்.", "விவரங்களைப் பகிர்ந்திருந்தால் அல்லது பணம் செலுத்தியிருந்தால், அதிகாரப்பூர்வ வழியில் வங்கி அல்லது பணச் சேவையை உடனே தொடர்புகொள்ளுங்கள்."],
         "caution_actions": ["இணைப்பைத் திறப்பதற்கு, தகவல் பகிர்வதற்கு, செயலி நிறுவுவதற்கு அல்லது பணம் செலுத்துவதற்கு முன் நிறுத்துங்கள்.", "செய்தியில் உள்ள தொடர்பு விவரங்களைப் பயன்படுத்தாமல் அதிகாரப்பூர்வ எண் அல்லது செயலியில் சரிபார்க்கவும்."],
@@ -564,6 +623,15 @@ def _assess_local(message: str, language: str) -> Assessment:
         found["kyc_or_account_threat"] = _localized_indicator(language, "kyc_or_account_threat")
         if threat or _active_local_action(text, _local_re(patterns, "urgency"), negation):
             high.add("kyc_or_account_threat")
+
+    utility_contact = (
+        _has_nearby(text, _local_re(patterns, "utility_reference"), _local_re(patterns, "utility_threat"), 85)
+        and (_active_local_action(text, _local_re(patterns, "urgency"), negation) or _UTILITY_DEADLINE.search(text))
+        and _has_nearby(text, _local_re(patterns, "utility_contact_action"), _local_re(patterns, "utility_contact_target"), 90)
+        and _active_local_action(text, _local_re(patterns, "utility_contact_action"), negation)
+    )
+    if utility_contact:
+        found["utility_contact_pressure"] = _localized_indicator(language, "utility_contact_pressure")
 
     urls = _extract_urls(text)
     short_link = any((host := _url_host(url)) in _SHORTENERS or any(host.endswith(f".{domain}") for domain in _SHORTENERS) for url in urls)
@@ -616,6 +684,13 @@ def _assess_local(message: str, language: str) -> Assessment:
         risk = "insufficient_information"
         actions = content["unknown_actions"]
         question = content["question"]
+    if "utility_contact_pressure" in found:
+        utility_actions = {
+            "hi-IN": "बिल की पुष्टि सेवा प्रदाता की स्वतंत्र रूप से खोजी गई आधिकारिक वेबसाइट या ग्राहक सेवा नंबर से करें; संदेश के नंबर का उपयोग न करें।",
+            "mr-IN": "बिलाची खात्री सेवा पुरवठादाराच्या स्वतंत्रपणे शोधलेल्या अधिकृत वेबसाइटवर किंवा ग्राहक सेवा क्रमांकावरून करा; संदेशातील क्रमांक वापरू नका.",
+            "ta-IN": "கட்டணத்தை சேவை வழங்குநரின் அதிகாரப்பூர்வ இணையதளம் அல்லது வாடிக்கையாளர் சேவை எண்ணை நீங்களே தேடிக் கண்டறிந்து சரிபார்க்கவும்; செய்தியில் உள்ள எண்ணைப் பயன்படுத்த வேண்டாம்.",
+        }
+        actions = [*actions, utility_actions[language]]  # type: ignore[misc]
     return Assessment(
         risk_classification=risk,
         matched_indicators=indicators,
