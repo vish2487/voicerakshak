@@ -5,6 +5,7 @@ export default defineConfig({
   plugins: [react()],
   server: {
     host: '0.0.0.0',
+    allowedHosts: ['quantities-brought-anna-alexander.trycloudflare.com'],
     proxy: {
       '/api': {
         target: 'http://backend:8000',
