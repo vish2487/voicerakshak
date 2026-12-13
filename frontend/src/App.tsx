@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { InterventionScreen } from './intervention/InterventionScreen'
+import { smishingSamples } from './smishingSamples'
 
 type HealthState = 'checking' | 'online' | 'offline'
 type SourceType = 'call' | 'SMS' | 'WhatsApp' | 'other'
@@ -282,6 +283,14 @@ function App() {
           </button>
           <label className="language-field" htmlFor="language">{copy.language}<select id="language" value={language} disabled={loading} onChange={(event) => { stopListening(); setLanguage(event.target.value as Language); setAssessment(null); setError('') }}>{LANGUAGES.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select></label>
           <div className="speech-note" aria-live="polite">{speechMessage || copy.speechDisclosure}</div>
+          <details className="sample-library">
+            <summary>Try a sample SMS <small>Synthetic demonstrations · 20 examples</small></summary>
+            <label className="field-label" htmlFor="sample-sms">Choose a scenario</label>
+            <select id="sample-sms" value="" onChange={(event) => { const sample = smishingSamples.find(([id]) => id === event.target.value); if (sample) { setMessage(sample[3]); setSourceType('SMS'); setAssessment(null); setError('') } }}>
+              <option value="">Select a sample…</option>
+              {smishingSamples.map(([id, name, category]) => <option value={id} key={id}>{id} · {name} · {category}</option>)}
+            </select>
+          </details>
           <label className="field-label" htmlFor="transcript">{copy.transcript}</label>
           <textarea id="transcript" value={message} onChange={(event) => setMessage(event.target.value)} placeholder={copy.placeholder} maxLength={MAX_MESSAGE_LENGTH + 1} rows={5} />
           <div className="transcript-meta"><span>{interim && listening ? `${copy.hearing} ${interim}` : copy.editHint}</span><span>{message.length.toLocaleString()} / {MAX_MESSAGE_LENGTH.toLocaleString()}</span></div>

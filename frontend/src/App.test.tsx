@@ -31,7 +31,7 @@ describe('VoiceRakshak assessment interface', () => {
     expect(screen.getByRole('heading', { name: /trust your voice/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /speak now/i })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: /assessment language/i })).toHaveValue('en-IN')
-    expect(screen.getAllByRole('option')).toHaveLength(8)
+    expect(screen.getByRole('combobox', { name: /assessment language/i }).querySelectorAll('option')).toHaveLength(4)
     expect(screen.getByRole('option', { name: 'English (India)' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: /where did you receive it/i }).querySelectorAll('option')).toHaveLength(4)
     expect(screen.getByText(/browser speech recognition may process audio externally/i)).toBeInTheDocument()

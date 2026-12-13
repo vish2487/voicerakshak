@@ -149,7 +149,10 @@ def _is_suspicious_url(url: str) -> bool:
         return True
     except ValueError:
         pass
-    return bool(re.search(r"(?:login|verify|secure|kyc|account|wallet|bank)", host))
+    # Flag structural signals only; this is not a reputation or ownership check.
+    labels = host.split(".")
+    lookalike = any(re.search(r"(?:paypa[l1]|g[o0]{2}gle|amaz[o0]n|faceb[o0]{2}k|bank)", label) and "-" in label for label in labels)
+    return lookalike or bool(re.search(r"(?:login|verify|secure|kyc|account|wallet|bank)", host))
 
 
 def _has_nearby(text: str, first: re.Pattern[str], second: re.Pattern[str], distance: int = 70) -> bool:
@@ -160,11 +163,53 @@ def _has_nearby(text: str, first: re.Pattern[str], second: re.Pattern[str], dist
 
 def _assess_english(message: str) -> Assessment:
     """Return deterministic safety indicators for a message, without retaining it."""
-    text = message.lower()
+    # Normalize spacing and Unicode compatibility forms while retaining wording,
+    # punctuation and negation needed by contextual rules.
+    import unicodedata
+    text = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", message)).lower()
     found: dict[str, tuple[Indicator, bool]] = {}
     explicit_high: set[str] = set()
 
-    if _has_credential_harvest(text):
+    # Contextual SMS patterns. Each entry needs multiple independent signals;
+    # links and topic words alone never create a finding.
+    sms_patterns = [
+        ("S01", "Package delivery phishing", r"\b(?:parcel|package|delivery)\b", r"\b(?:undelivered|couldn't be delivered|incomplete address|delivery failed)\b", r"\b(?:update|confirm|submit)\b.{0,35}\b(?:address|details|information)\b", "Do not enter personal or payment details through an unexpected link. Verify delivery independently.", False),
+        ("S02", "Bank account suspension phishing", r"\b(?:bank|bank account)\b", r"\b(?:unusual login|suspicious login|login detected)\b", r"\b(?:suspend|blocked|verify immediately|verify now)\b", "Do not use the supplied link. Contact the bank through its official app or verified channel.", True),
+        ("S03", "Fake prize or giveaway", r"\b(?:selected|won|congrats|congratulations)\b", r"\b(?:prize|gift card|free gift|reward)\b", r"\b(?:claim|expires?|before it expires)\b", "Verify the promotion independently. Never pay a fee or provide credentials to claim an unexpected prize.", False),
+        ("S04", "Boss impersonation and gift-card fraud", r"\b(?:boss|manager|ceo|work|quick favor)\b", r"\b(?:gift cards?|buy|grab)\b", r"\b(?:can't talk|cannot talk|keep this quiet|urgent|right now)\b", "Verify the request through an established workplace channel before purchasing anything.", True),
+        ("S05", "Family emergency / new-number impersonation", r"\b(?:new number|temp number|phone broke|lost my phone)\b", r"\b(?:family|mum|mom|dad|son|daughter|brother|sister|hey)\b", r"\b(?:urgent|urgently|emergency|text me back)\b", "Contact the family member using their previously known number or another trusted channel.", False),
+        ("S06", "Wrong-number conversation opener", r"\bwrong number\b", r"\b(?:coffee|meet|tomorrow|sorry)\b", r"\b(?:hi|hello|are we still)\b", "Do not share personal information or money. A wrong-number message alone is not proof of fraud.", False),
+        ("S07", "Fake job and task scam", r"\b(?:job|resume|remote|recruit|data.entry)\b", r"\b(?:\₹|\$|per day|/day|daily|salary|paying)\b", r"\b(?:reply to start|start now|task|registration fee|training fee)\b", "Verify the employer independently. Never pay registration, training, or task-unlocking fees.", False),
+        ("S08", "Fake toll or traffic challan", r"\b(?:traffic|toll|challan|vehicle)\b", r"\b(?:pending|notice|fine|penalty)\b", r"\b(?:settle|pay)\b.{0,35}\b(?:today|now|late fee|avoid)\b", "Check the official government or transport portal directly.", True),
+        ("S09", "Fake tax or government refund", r"\b(?:tax|government|income tax)\b", r"\b(?:refund|pending refund)\b", r"\b(?:submit|provide|claim)\b.{0,40}\b(?:details|information|payment)\b", "Use the official tax portal directly. Do not submit banking credentials through unsolicited links.", False),
+        ("S10", "Account security phishing", r"\b(?:account|profile)\b", r"\b(?:new device|another country|foreign login|accessed)\b", r"\b(?:secure it|secure now|review now)\b", "Open the official service directly and review account activity.", False),
+        ("S12", "Fake subscription renewal / cancellation scam", r"\b(?:subscription|plan|antivirus|cloud)\b", r"\b(?:renew(?:ing|al)?|auto.renew|charge)\b", r"\bcall\b.{0,35}\b(?:cancel|refund)\b", "Do not call an unverified number. Check the subscription through the official provider.", False),
+        ("S13", "Investment and cryptocurrency manipulation", r"\b(?:token|crypto|investment|insider)\b", r"\b(?:10x|guaranteed|returns|profit)\b", r"\b(?:tonight|before it's too late|private group)\b", "Do not transfer money based on unsolicited investment tips. Verify the entity independently.", False),
+        ("S14", "Fake instant loan approval", r"\b(?:loan|pre.approved)\b", r"\b(?:zero paperwork|no paperwork|instant approval)\b", r"\b(?:apply|tap|click)\b", "Verify the lender and its regulatory credentials before sharing financial information.", False),
+        ("S15", "Fake order or refund manipulation", r"\b(?:order|merchant|purchase)\b", r"\b(?:refund|refunded)\b", r"\b(?:card details|confirm your card|enter.*card)\b", "Do not enter card details. Check order and refund status through the merchant’s official app.", True),
+        ("S16", "Fake lottery or sweepstakes", r"\b(?:won|winner|lottery|weekly draw)\b", r"\b(?:cash prize|prize|sweepstakes)\b", r"\b(?:reply|full name|address)\b", "Verify the organiser independently. Do not pay a fee to release an unexpected prize.", False),
+        ("S17", "Fake technical-support / malware alert", r"\b(?:phone|device|security)\b", r"\b(?:malware|exposed|outdated|virus)\b", r"\b(?:download|install)\b.{0,35}\b(?:patch|app|here)\b", "Do not install software from an unsolicited link. Use official device settings and trusted app stores.", True),
+        ("S18", "Romance and dating-link manipulation", r"\b(?:handsome|dating|profile|pics|photo)\b", r"\b(?:check out|see|view)\b", r"https?://|www\\.|\[link\]", "Avoid suspicious links and protect personal, intimate, and financial information.", False),
+        ("S19", "Fake utility disconnection", r"\b(?:electricity|water|utility|connection)\b", r"\b(?:disconnect|disconnected|final notice)\b", r"\b(?:pay|settle)\b.{0,35}\b(?:now|tonight|immediately)\b", "Check the bill through the official utility provider’s website or app.", True),
+        ("S20", "Fake survey and free-gift reward", r"\b(?:survey)\b", r"\b(?:free|mystery box|gift|reward)\b", r"\b(?:complete|start|claim)\b", "Verify the survey organiser before sharing information or paying delivery charges.", False),
+    ]
+    for scenario, name, *rest in sms_patterns:
+        first, second, third, action, high = rest
+        if all(re.search(pattern, text, re.IGNORECASE) for pattern in (first, second, third)):
+            code = f"smishing_{scenario.lower()}"
+            _add(found, code, name, f"This message combines signals associated with {name.lower()}. Verify the request independently before acting. {action}", high_risk=high)
+            if high:
+                explicit_high.add(code)
+
+    # Educational/quoted safety advice is not an active request to the reader.
+    educational = re.search(r"\b(?:never share|do not share|don't share|warning about|beware of|how to spot|scam awareness|educational)\b", text)
+    if educational and not re.search(r"\b(?:send me|reply with|tell me|give me|provide your)\b", text):
+        for code in list(found):
+            if code.startswith("smishing_") or code == "credential_harvesting":
+                del found[code]
+                explicit_high.discard(code)
+
+    if _has_credential_harvest(text) and not (educational and not re.search(r"\b(?:send me|reply with|tell me|give me|provide your)\b", text)):
         _add(
             found,
             "credential_harvesting",
