@@ -144,6 +144,59 @@ describe('VoiceRakshak assessment interface', () => {
     expect(screen.getByLabelText(/message or editable transcript/i)).toHaveValue('Transfer the money now.')
   })
 
+  it('replaces interim results and appends each final result once across stop and restart', () => {
+    type MockResult = { isFinal: boolean; 0: { transcript: string } }
+    type MockInstance = {
+      lang: string
+      start: ReturnType<typeof vi.fn>
+      stop: ReturnType<typeof vi.fn>
+      onstart: (() => void) | null
+      onresult: ((event: { resultIndex: number; results: ArrayLike<MockResult> }) => void) | null
+      onend: (() => void) | null
+    }
+    const recognitionInstances: MockInstance[] = []
+    class MockRecognition {
+      lang = ''
+      continuous = false
+      interimResults = false
+      onstart: (() => void) | null = null
+      onresult: MockInstance['onresult'] = null
+      onerror = null
+      onend: (() => void) | null = null
+      start = vi.fn()
+      stop = vi.fn()
+      constructor() { recognitionInstances.push(this) }
+    }
+    vi.stubGlobal('SpeechRecognition', MockRecognition)
+    render(<App />)
+
+    const transcript = screen.getByLabelText(/message or editable transcript/i)
+    fireEvent.change(transcript, { target: { value: 'Typed words: ' } })
+    fireEvent.click(screen.getByRole('button', { name: /speak now/i }))
+    expect(recognitionInstances).toHaveLength(1)
+    act(() => recognitionInstances[0].onstart?.())
+
+    act(() => recognitionInstances[0].onresult?.({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: 'Hello' } }] }))
+    act(() => recognitionInstances[0].onresult?.({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: 'Hello there' } }] }))
+    expect(screen.getByText('Hearing: Hello there')).toBeInTheDocument()
+    expect(transcript).toHaveValue('Typed words: ')
+
+    const finalResult = { isFinal: true, 0: { transcript: 'Hello there. Yes, yes.' } }
+    act(() => recognitionInstances[0].onresult?.({ resultIndex: 0, results: [finalResult] }))
+    act(() => recognitionInstances[0].onresult?.({ resultIndex: 0, results: [finalResult] }))
+    expect(transcript).toHaveValue('Typed words: Hello there. Yes, yes.')
+
+    fireEvent.click(screen.getByRole('button', { name: /stop listening/i }))
+    act(() => recognitionInstances[0].onend?.())
+    fireEvent.click(screen.getByRole('button', { name: /speak now/i }))
+    expect(recognitionInstances).toHaveLength(2)
+    act(() => recognitionInstances[1].onstart?.())
+    const restartedResult = { isFinal: true, 0: { transcript: 'Again.' } }
+    act(() => recognitionInstances[1].onresult?.({ resultIndex: 0, results: [restartedResult] }))
+    act(() => recognitionInstances[1].onresult?.({ resultIndex: 0, results: [restartedResult] }))
+    expect(transcript).toHaveValue('Typed words: Hello there. Yes, yes. Again.')
+  })
+
   it('sends the selected locale and uses it for speech recognition and synthesized guidance', async () => {
     const hindiAssessment = {
       risk_classification: 'high',

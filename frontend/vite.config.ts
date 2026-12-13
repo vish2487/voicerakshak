@@ -5,6 +5,9 @@ export default defineConfig({
   plugins: [react()],
   server: {
     host: '0.0.0.0',
+    allowedHosts: [
+      'neighborhood-virginia-phases-smithsonian.trycloudflare.com'
+    ],
     proxy: {
       '/api': {
         target: 'http://backend:8000',

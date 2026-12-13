@@ -24,6 +24,7 @@ type Recognition = {
   lang: string
   continuous: boolean
   interimResults: boolean
+  onstart: (() => void) | null
   onresult: ((event: SpeechRecognitionEvent) => void) | null
   onerror: ((event: SpeechRecognitionErrorEvent) => void) | null
   onend: (() => void) | null
@@ -113,6 +114,8 @@ function App() {
   const [interim, setInterim] = useState('')
   const [showDuringMode, setShowDuringMode] = useState(false)
   const recognitionRef = useRef<Recognition | null>(null)
+  const recognitionResultsRef = useRef<Map<number, { isFinal: boolean; transcript: string }>>(new Map())
+  const finalResultIndexesRef = useRef<Set<number>>(new Set())
 
   useEffect(() => {
     const controller = new AbortController()
@@ -128,6 +131,7 @@ function App() {
   }, [])
 
   function startListening(target: 'message' | 'followup' = 'message') {
+    if (recognitionRef.current) return
     setSpeechMessage('')
     const speechWindow = window as SpeechWindow
     const RecognitionApi = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition
@@ -136,42 +140,60 @@ function App() {
       return
     }
     const recognition = new RecognitionApi()
+    recognitionResultsRef.current = new Map()
+    finalResultIndexesRef.current = new Set()
     recognition.lang = language
     recognition.continuous = true
     recognition.interimResults = true
+    recognition.onstart = () => {
+      setListening(true)
+      setListeningTo(target)
+    }
     recognition.onresult = (event) => {
-      let finalText = ''
-      let interimText = ''
+      const finalSegments: string[] = []
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
         const result = event.results[index]
-        if (result.isFinal) finalText += result[0].transcript
-        else interimText += result[0].transcript
+        const transcript = result[0].transcript
+        recognitionResultsRef.current.set(index, { isFinal: result.isFinal, transcript })
+        if (result.isFinal && !finalResultIndexesRef.current.has(index)) {
+          finalSegments.push(transcript)
+          finalResultIndexesRef.current.add(index)
+        }
       }
-      if (finalText) {
+      if (finalSegments.length) {
         const setter = target === 'followup' ? setFollowUp : setMessage
-        setter((current) => `${current}${current && !current.endsWith(' ') ? ' ' : ''}${finalText.trim()}`.slice(0, MAX_MESSAGE_LENGTH))
+        const cleaned = finalSegments.join(' ').trim()
+        if (cleaned) setter((current) => `${current}${current && !current.endsWith(' ') ? ' ' : ''}${cleaned}`.slice(0, MAX_MESSAGE_LENGTH))
       }
+      const interimText = [...recognitionResultsRef.current.entries()]
+        .filter(([, result]) => !result.isFinal)
+        .sort(([left], [right]) => left - right)
+        .map(([, result]) => result.transcript)
+        .join('')
       setInterim(interimText)
     }
     recognition.onerror = (event) => {
-      setListening(false)
       setSpeechMessage(event.error === 'not-allowed' ? copy.micDenied
         : event.error === 'language-not-supported' ? copy.localeUnsupported : copy.speechError)
+      try { recognition.stop() } catch { /* The browser may already have stopped it. */ }
     }
-    recognition.onend = () => { setListening(false); setInterim('') }
+    recognition.onend = () => {
+      if (recognitionRef.current === recognition) recognitionRef.current = null
+      setListening(false)
+      setInterim('')
+    }
     recognitionRef.current = recognition
     try {
       recognition.start()
-      setListening(true)
-      setListeningTo(target)
     } catch {
+      recognitionRef.current = null
       setListening(false)
       setSpeechMessage(copy.speechStart)
     }
   }
 
   function stopListening() {
-    recognitionRef.current?.stop()
+    try { recognitionRef.current?.stop() } catch { /* The browser may already have stopped it. */ }
     setListening(false)
     setInterim('')
   }
